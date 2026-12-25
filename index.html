@@ -13,9 +13,15 @@ main{display:grid;grid-template-columns:repeat(6,1fr);gap:16px}
 .big div{font-size:clamp(56px,13vw,170px);line-height:1.1}.t small{color:#a5afb5}
 pre{max-height:240px;overflow:auto;background:#0b0d0e;padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap}
 #help{background:#2b2118;border-radius:12px;padding:16px;line-height:1.5}#help a{color:#ffb27a}#diag p{color:#a5afb5;font-size:14px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:4px}
+#mode{padding:2px 10px;margin:-3px 0;font-size:14px;white-space:nowrap}
+dialog{background:#1a1f22;color:inherit;border:1px solid #465058;border-radius:12px;padding:20px;width:min(400px,calc(100vw - 24px))}
+dialog::backdrop{background:#000a}dialog h2{margin:0 0 12px;font-size:20px}dialog label{display:flex;gap:10px;align-items:center;padding:10px 0}
+dialog input[type=number]{font:inherit;width:90px;padding:8px;border:1px solid #465058;border-radius:8px;background:#111416;color:inherit}
+dialog p{color:#a5afb5;font-size:14px;line-height:1.45;margin:8px 0 16px}dialog button{width:100%}
 /* Phones, upright and sideways: everything on one screen */
 @media(max-width:700px),(max-height:500px){
-body{padding:8px 10px;gap:6px;min-height:100dvh}.x{display:none}.s{display:inline}
+body{padding:8px 10px;gap:6px;min-height:100dvh}.x{display:none}.s{display:inline}#mode{padding:2px 6px;font-size:12px}
 header{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}#status{grid-area:1/1/2/3;margin:0;font-size:14px}#hz{grid-area:1/3/2/4;text-align:right;font-size:13px}
 header button{padding:9px 4px;font-size:14px;white-space:nowrap}
 main{gap:8px}.t{padding:8px 10px;min-width:0}.t label{font-size:13px}.t small{font-size:12px;display:block}
@@ -29,7 +35,7 @@ main{grid-template-columns:repeat(4,1fr)}.t{grid-column:span 1;padding:5px 10px}
 <div id="help" hidden></div>
 <main>
 <div class="t big"><label>Vermogen</label><div id="power">–</div><small>watt · gem<span class="x">iddeld</span><span class="s">.</span> <span id="avgP">–</span> · max <span id="maxP">–</span></small></div>
-<div class="t big"><label>Snelheid</label><div id="speed">–</div><small>km/u · gem<span class="x">iddeld</span><span class="s">.</span> <span id="avgS">–</span> · max <span id="maxS">–</span></small></div>
+<div class="t big"><span class="row"><label>Snelheid</label><button id="mode" aria-haspopup="dialog">fiets ▾</button></span><div id="speed">–</div><small>km/u · gem<span class="x">iddeld</span><span class="s">.</span> <span id="avgS">–</span> · max <span id="maxS">–</span></small></div>
 <div class="t"><label>Cadans</label><div id="cadence">–</div><small>rpm</small></div>
 <div class="t"><label>Afstand</label><div id="dist">0.00</div><small>km</small></div>
 <div class="t"><label>Traptijd</label><div id="time">0:00</div><small>min</small></div>
@@ -39,6 +45,12 @@ main{grid-template-columns:repeat(4,1fr)}.t{grid-column:span 1;padding:5px 10px}
 <div class="t"><label>Arbeid</label><div id="kj">0</div><small>kJ<span class="x"> geleverd op de trappers</span></small></div>
 </main>
 <details id="diag"><summary>Bluetooth-gegevens en uitleg</summary><p>Werkt met hometrainers die het standaard Bluetooth-fietsprotocol gebruiken. Je ritgegevens blijven op dit apparaat.</p><button id="copy">Kopieer</button><pre id="log"></pre></details>
+<dialog id="settings"><form method="dialog"><h2>Snelheid</h2>
+<label><input type="radio" name="src" value="bike"> Van de fiets</label>
+<label><input type="radio" name="src" value="calc"> Berekend uit watt</label>
+<label>Je gewicht <input id="kg" type="number" inputmode="decimal" min="30" max="250" step="any" required> kg</label>
+<p>Berekend: je snelheid op een vlakke weg zonder wind, op een racefiets van 9 kg. Je gewicht blijft op dit apparaat.</p>
+<button>Klaar</button></form></dialog>
 <script src="parse.js"></script>
 <script>
 const $=id=>document.getElementById(id), WHEEL_M=2.105;
@@ -46,12 +58,18 @@ const full=s=>`0000${s}-0000-1000-8000-00805f9b34fb`;
 const SERVICES=['1826','1818','1816','180a','180d','180f','fff0','ffe0','ffb0','fee0','fee7','ff00','ae00'].map(full)
  .concat(['6e400001-b5a3-f393-e0a9-e50e24dcca9e','49535343-fe7d-4ae5-8fa9-9fafd205e455']);
 let device,cur={},seen={},st={},rows=[],ride,lines=[],counts={};
-const fresh=()=>({s:0,m:0,pSum:0,pN:0,maxP:0,maxS:0});ride=fresh();
+const fresh=()=>({s:0,m:0,pSum:0,pN:0,maxP:0,maxS:0,sC:0,mC:0,maxC:0});ride=fresh();
 function log(x){lines.push(new Date().toLocaleTimeString('nl')+' '+x);if(lines.length>500)lines.splice(100,1);$('log').textContent=lines.join('\n')}
-let stamps=[];
+let stamps=[],vCalc=null,cfg={src:'bike',kg:75};
+try{Object.assign(cfg,JSON.parse(localStorage.getItem('instellingen')))}catch{}
+function saveCfg(){try{localStorage.setItem('instellingen',JSON.stringify(cfg))}catch(e){log('Bewaren mislukt: '+e.message)}
+ $('mode').textContent=cfg.src==='calc'?'uit watt ▾':'fiets ▾';tick()}
+$('mode').onclick=()=>{document.querySelector(`[name=src][value=${cfg.src}]`).checked=true;$('kg').value=cfg.kg;$('settings').showModal()};
+document.querySelectorAll('[name=src]').forEach(x=>x.onchange=()=>{cfg.src=x.value;saveCfg()});
+$('kg').oninput=()=>{const k=$('kg').valueAsNumber;if(k>=30&&k<=250){cfg.kg=k;saveCfg()}};
 function take(o){const n=Date.now();for(const k in o){cur[k]=o[k];seen[k]=n}
  stamps.push(n);stamps=stamps.filter(x=>n-x<10000);tick();
- if(moving())rows.push([new Date(n).toISOString(),val('power')??'',val('speed')?.toFixed(2)??'',val('cadence')?.toFixed(1)??'',val('resistance')??'',val('heart')||'',val('kcal')??''])}
+ if(moving())rows.push([new Date(n).toISOString(),val('power')??'',val('speed')?.toFixed(2)??'',val('cadence')?.toFixed(1)??'',val('resistance')??'',val('heart')||'',val('kcal')??'',vCalc?.toFixed(2)??''])}
 const moving=()=>['power','speed','cadence'].some(k=>(val(k)||0)>0);
 // Read-only: what the machine says it supports, plus model and firmware
 const READ={'2acc':'functies','2ad6':'weerstandsbereik','2ad8':'vermogensbereik','2a24':'model','2a26':'firmware','2a29':'fabrikant','2a19':'batterij'};
@@ -103,18 +121,22 @@ if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch((
 if(!navigator.bluetooth){const ios=/iPhone|iPad/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
  $('help').hidden=false;$('connect').disabled=true;$('help').innerHTML=ios?'Safari en Chrome op iPhone en iPad kunnen geen Bluetooth gebruiken. Installeer de gratis app <a href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055">Bluefy</a> en open deze pagina daarin.':'Deze browser kan geen Bluetooth gebruiken. Open deze pagina in Chrome of Edge.'}
 $('copy').onclick=()=>navigator.clipboard.writeText(lines.join('\n'));
-$('csv').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['tijd,watt,kmh,rpm,weerstand,hartslag,kcal\n'+rows.map(r=>r.join(',')).join('\n')],{type:'text/csv'}));a.download=`rit-${new Date().toISOString().slice(0,16).replace(':','')}.csv`;a.click()};
+$('csv').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['tijd,watt,kmh,rpm,weerstand,hartslag,kcal,kmh_berekend\n'+rows.map(r=>r.join(',')).join('\n')],{type:'text/csv'}));a.download=`rit-${new Date().toISOString().slice(0,16).replace(':','')}.csv`;a.click()};
 let last=Date.now();
 function tick(){const now=Date.now(),dt=Math.min((now-last)/1000,5);last=now;
  const p=val('power'),s=val('speed'),c=val('cadence');
+ // Ease towards the calculated speed over about 2 s, so it does not jump with each reading
+ if(p===null)vCalc=null;else{const v=speedFromPower(p,cfg.kg);vCalc=vCalc===null?v:vCalc+(v-vCalc)*(1-Math.exp(-dt/2));if(vCalc<1)vCalc=0}
  if(moving()){ride.s+=dt;ride.m+=(s||0)/3.6*dt;if(p!==null){ride.pSum+=p*dt;ride.pN+=dt;ride.maxP=Math.max(ride.maxP,p)}
-  ride.maxS=Math.max(ride.maxS,s||0)}
- $('power').textContent=p??'–';$('speed').textContent=s?.toFixed(1)??'–';$('cadence').textContent=c?.toFixed(0)??'–';
- $('avgP').textContent=ride.pN?Math.round(ride.pSum/ride.pN):'–';$('avgS').textContent=ride.s?(ride.m/ride.s*3.6).toFixed(1):'–';
- $('maxP').textContent=ride.maxP||'–';$('maxS').textContent=ride.maxS?ride.maxS.toFixed(1):'–';$('kj').textContent=Math.round(ride.pSum/1000);
+  ride.maxS=Math.max(ride.maxS,s||0);
+  if(vCalc!==null){ride.sC+=dt;ride.mC+=vCalc/3.6*dt;ride.maxC=Math.max(ride.maxC,vCalc)}}
+ const calc=cfg.src==='calc',S=calc?vCalc:s,M=calc?ride.mC:ride.m,T=calc?ride.sC:ride.s,X=calc?ride.maxC:ride.maxS;
+ $('power').textContent=p??'–';$('speed').textContent=S?.toFixed(1)??'–';$('cadence').textContent=c?.toFixed(0)??'–';
+ $('avgP').textContent=ride.pN?Math.round(ride.pSum/ride.pN):'–';$('avgS').textContent=T?(M/T*3.6).toFixed(1):'–';
+ $('maxP').textContent=ride.maxP||'–';$('maxS').textContent=X?X.toFixed(1):'–';$('kj').textContent=Math.round(ride.pSum/1000);
  for(const k of['resistance','heart','kcal']){const x=val(k);if(x>0||(k==='resistance'&&x!==null))$(k).parentElement.hidden=false;$(k).textContent=x??'–'}
  const w=stamps.filter(x=>now-x<10000);$('hz').textContent=w.length>2?((w.length-1)/(w.at(-1)-w[0])*1000).toFixed(1)+' metingen/s':'';
- $('dist').textContent=(ride.m/1000).toFixed(2);$('time').textContent=Math.floor(ride.s/60)+':'+String(Math.floor(ride.s%60)).padStart(2,'0')}
+ $('dist').textContent=(M/1000).toFixed(2);$('time').textContent=Math.floor(ride.s/60)+':'+String(Math.floor(ride.s%60)).padStart(2,'0')}
 setInterval(tick,1000);
-tick();if(demo){$('status').textContent='Demo';setInterval(()=>take({power:148,speed:27.4,cadence:82,resistance:12,kcal:34,heart:132}),500)}
+saveCfg();if(demo){$('status').textContent='Demo';setInterval(()=>take({power:148,speed:27.4,cadence:82,resistance:12,kcal:34,heart:132}),500)}
 </script></html>

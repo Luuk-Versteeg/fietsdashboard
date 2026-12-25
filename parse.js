@@ -60,4 +60,17 @@ function parseCps(v, st, wheelM) {
   }
   return o;
 }
-if (typeof module !== 'undefined') module.exports = { parseFtms, parseCsc, parseCps };
+
+// Steady speed (km/h) on a flat road without wind for a given power.
+// Assumes a 9 kg road bike, hands on the hoods, and 3% drivetrain loss.
+function speedFromPower(watts, riderKg) {
+  if (!(watts > 0)) return 0;
+  const roll = 0.005 * (riderKg + 9) * 9.81, air = 0.5 * 1.225 * 0.32;
+  let lo = 0, hi = 60;                      // m/s; needed power rises with speed, so bisect
+  for (let i = 0; i < 40; i++) {
+    const v = (lo + hi) / 2;
+    if (v * (roll + air * v * v) < watts * 0.97) lo = v; else hi = v;
+  }
+  return lo * 3.6;
+}
+if (typeof module !== 'undefined') module.exports = { parseFtms, parseCsc, parseCps, speedFromPower };
