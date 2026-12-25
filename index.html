@@ -1,0 +1,112 @@
+<!DOCTYPE html><html lang="nl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fietsdashboard</title>
+<meta name="description" content="Watt, snelheid en cadans van je hometrainer via Bluetooth"><meta name="theme-color" content="#111416">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;padding:24px;min-height:100vh;background:#111416;color:#f2f4f5;font:16px system-ui;display:flex;flex-direction:column;gap:20px}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap}[hidden]{display:none}#hz{color:#a5afb5}#hz:empty{display:none}#status{color:#a5afb5;margin-right:auto}
+button{font:inherit;padding:10px 18px;border:1px solid #465058;border-radius:8px;background:#20262a;color:inherit;cursor:pointer}
+#connect{background:#ff7a1a;border-color:#ff7a1a;color:#111;font-weight:600}
+main{display:grid;grid-template-columns:repeat(6,1fr);gap:16px}
+.t{grid-column:span 2;background:#1a1f22;border-radius:12px;padding:20px}.big{grid-column:span 3}
+.t label{color:#a5afb5}.t div{font-size:clamp(28px,4.5vw,56px);font-weight:600;font-variant-numeric:tabular-nums}
+.big div{font-size:clamp(56px,13vw,170px);line-height:1.1}.t small{color:#a5afb5}
+pre{max-height:240px;overflow:auto;background:#0b0d0e;padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap}
+#help{background:#2b2118;border-radius:12px;padding:16px;line-height:1.5}#help a{color:#ffb27a}footer{color:#a5afb5;font-size:14px}
+@media(max-width:700px){body{padding:12px;gap:12px}#status{flex-basis:100%}header{gap:8px}header button{flex:1;padding:12px 8px}
+main{grid-template-columns:repeat(2,1fr);gap:10px}.t{grid-column:span 1;padding:14px}.big{grid-column:span 2}.big div{font-size:26vw}}
+</style>
+<header><span id="status" role="status">Niet verbonden</span><span id="hz"></span><button id="reset">Nieuwe rit</button><button id="csv">CSV opslaan</button><button id="connect">Verbind fiets</button></header>
+<div id="help" hidden></div>
+<main>
+<div class="t big"><label>Vermogen</label><div id="power">–</div><small>watt · gemiddeld <span id="avgP">–</span> · max <span id="maxP">–</span></small></div>
+<div class="t big"><label>Snelheid</label><div id="speed">–</div><small>km/u · gemiddeld <span id="avgS">–</span> · max <span id="maxS">–</span></small></div>
+<div class="t"><label>Cadans</label><div id="cadence">–</div><small>rpm</small></div>
+<div class="t"><label>Afstand</label><div id="dist">0.00</div><small>km</small></div>
+<div class="t"><label>Traptijd</label><div id="time">0:00</div><small>min</small></div>
+<div class="t" hidden><label>Weerstand</label><div id="resistance">–</div><small>stand volgens de fiets</small></div>
+<div class="t" hidden><label>Hartslag</label><div id="heart">–</div><small>slagen/min</small></div>
+<div class="t" hidden><label>Energie</label><div id="kcal">–</div><small>kcal volgens de fiets</small></div>
+<div class="t"><label>Arbeid</label><div id="kj">0</div><small>kJ geleverd op de trappers</small></div>
+</main>
+<details id="diag"><summary>Bluetooth-gegevens</summary><button id="copy">Kopieer</button><pre id="log"></pre></details>
+<footer>Werkt met hometrainers die het standaard Bluetooth-fietsprotocol gebruiken. Je ritgegevens blijven op dit apparaat.</footer>
+<script src="parse.js"></script>
+<script>
+const $=id=>document.getElementById(id), WHEEL_M=2.105;
+const full=s=>`0000${s}-0000-1000-8000-00805f9b34fb`;
+const SERVICES=['1826','1818','1816','180a','180d','180f','fff0','ffe0','ffb0','fee0','fee7','ff00','ae00'].map(full)
+ .concat(['6e400001-b5a3-f393-e0a9-e50e24dcca9e','49535343-fe7d-4ae5-8fa9-9fafd205e455']);
+let device,cur={},seen={},st={},rows=[],ride,lines=[],counts={};
+const fresh=()=>({s:0,m:0,pSum:0,pN:0,maxP:0,maxS:0});ride=fresh();
+function log(x){lines.push(new Date().toLocaleTimeString('nl')+' '+x);if(lines.length>500)lines.splice(100,1);$('log').textContent=lines.join('\n')}
+let stamps=[];
+function take(o){const n=Date.now();for(const k in o){cur[k]=o[k];seen[k]=n}
+ stamps.push(n);stamps=stamps.filter(x=>n-x<10000);tick();
+ if(moving())rows.push([new Date(n).toISOString(),val('power')??'',val('speed')?.toFixed(2)??'',val('cadence')?.toFixed(1)??'',val('resistance')??'',val('heart')||'',val('kcal')??''])}
+const moving=()=>['power','speed','cadence'].some(k=>(val(k)||0)>0);
+// Read-only: what the machine says it supports, plus model and firmware
+const READ={'2acc':'functies','2ad6':'weerstandsbereik','2ad8':'vermogensbereik','2a24':'model','2a26':'firmware','2a29':'fabrikant','2a19':'batterij'};
+const FEAT=['gem. snelheid','cadans','afstand','helling','hoogte','tempo','stappen','weerstand','paslengte','energie','hartslag','MET','verstreken tijd','resterende tijd','vermogen'];
+async function readInfo(c){const s=c.uuid.slice(4,8);if(c.uuid!==full(s)||!READ[s]||!c.properties.read)return;
+ try{const v=await c.readValue();let x=hex(v);
+  if(s==='2acc'){const f=v.getUint32(0,true);x+=' = '+FEAT.filter((_,i)=>f>>i&1).join(', ')}
+  else if(s==='2ad6'||s==='2ad8')x+=` = ${v.getInt16(0,true)} t/m ${v.getInt16(2,true)}, stap ${v.getUint16(4,true)}`;
+  else if(s==='2a19')x=v.getUint8(0)+'%';else x=new TextDecoder().decode(v);
+  log(`  ${READ[s]}: ${x}`)}catch(e){log(`  ${READ[s]} niet leesbaar: ${e.message}`)}}
+const val=k=>seen[k]&&Date.now()-seen[k]<4000?cur[k]:null;
+const hex=v=>[...new Uint8Array(v.buffer,v.byteOffset,v.byteLength)].map(b=>b.toString(16).padStart(2,'0')).join(' ');
+function onValue(e){const c=e.target,v=c.value,s=c.uuid.slice(4,8);
+ counts[c.uuid]=(counts[c.uuid]||0)+1;if(counts[c.uuid]<=15)log(`${c.uuid} ${hex(v)}`);
+ try{if(c.uuid===full('2ad2'))take(parseFtms(v));
+ else if(c.uuid===full('2a63'))take(parseCps(v,st,WHEEL_M));
+ else if(c.uuid===full('2a5b'))take(parseCsc(v,st,WHEEL_M));}catch(err){log(`Onleesbaar ${s}: ${err.message}`)}}
+async function open(){
+ $('status').textContent='Verbinden…';st={};counts={};let known=false,n=0;
+ const g=await device.gatt.connect();
+ for(const s of await g.getPrimaryServices()){log('service '+s.uuid);
+  for(const c of await s.getCharacteristics()){const p=c.properties;
+   log(`  ${c.uuid} ${['read','write','writeWithoutResponse','notify','indicate'].filter(k=>p[k]).join(',')}`);
+   await readInfo(c);
+   if(p.notify||p.indicate)try{c.addEventListener('characteristicvaluechanged',onValue);await c.startNotifications();n++;
+    if(['2ad2','2a63','2a5b'].map(full).includes(c.uuid))known=true}catch(e){log('  geen notificaties: '+e.message)}}}
+ $('status').textContent=known?`Verbonden met ${device.name||'fiets'}`:'Verbonden, maar onbekend protocol. Kopieer de Bluetooth-gegevens hieronder.';
+ if(!known)$('diag').open=true;
+ wake();}
+async function reconnect(){if(!device)return;$('status').textContent='Verbinding weg, opnieuw proberen…';
+ for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,3000));try{return await open()}catch(e){log(e.message)}}
+ $('status').textContent='Niet verbonden'}
+$('connect').onclick=async()=>{
+ if(!navigator.bluetooth){$('status').textContent='Deze browser kan geen Bluetooth. Gebruik Chrome.';return}
+ try{const d=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES});
+  if(d!==device)d.addEventListener('gattserverdisconnected',reconnect);device=d;log('apparaat '+d.name);await open()}
+ catch(e){log(e.name+': '+e.message);$('status').textContent=e.name==='NotFoundError'?'Geen fiets gekozen':'Verbinden mislukt: '+e.message}};
+$('reset').onclick=()=>{if(rows.length&&!armed){armed=true;$('reset').textContent='Rit wissen?';setTimeout(()=>{armed=false;$('reset').textContent='Nieuwe rit'},4000);return}
+ armed=false;$('reset').textContent='Nieuwe rit';ride=fresh();rows=[];save();tick()};
+let armed=false;
+// Keep the current ride across reloads and closed tabs
+const demo=location.hash==='#demo';
+function save(){if(!demo)try{localStorage.setItem('rit',JSON.stringify({ride,rows}))}catch(e){log('Bewaren mislukt: '+e.message)}}
+if(!demo)try{const o=JSON.parse(localStorage.getItem('rit'));if(o){ride={...fresh(),...o.ride};rows=o.rows}}catch{}
+setInterval(()=>{if(moving())save()},10000);addEventListener('pagehide',save);
+const wake=()=>navigator.wakeLock?.request('screen').catch(()=>{});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)save();else if(device?.gatt.connected)wake()});
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(!navigator.bluetooth){const ios=/iPhone|iPad/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+ $('help').hidden=false;$('connect').disabled=true;$('help').innerHTML=ios?'Safari en Chrome op iPhone en iPad kunnen geen Bluetooth gebruiken. Installeer de gratis app <a href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055">Bluefy</a> en open deze pagina daarin.':'Deze browser kan geen Bluetooth gebruiken. Open deze pagina in Chrome of Edge.'}
+$('copy').onclick=()=>navigator.clipboard.writeText(lines.join('\n'));
+$('csv').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['tijd,watt,kmh,rpm,weerstand,hartslag,kcal\n'+rows.map(r=>r.join(',')).join('\n')],{type:'text/csv'}));a.download=`rit-${new Date().toISOString().slice(0,16).replace(':','')}.csv`;a.click()};
+let last=Date.now();
+function tick(){const now=Date.now(),dt=Math.min((now-last)/1000,5);last=now;
+ const p=val('power'),s=val('speed'),c=val('cadence');
+ if(moving()){ride.s+=dt;ride.m+=(s||0)/3.6*dt;if(p!==null){ride.pSum+=p*dt;ride.pN+=dt;ride.maxP=Math.max(ride.maxP,p)}
+  ride.maxS=Math.max(ride.maxS,s||0)}
+ $('power').textContent=p??'–';$('speed').textContent=s?.toFixed(1)??'–';$('cadence').textContent=c?.toFixed(0)??'–';
+ $('avgP').textContent=ride.pN?Math.round(ride.pSum/ride.pN):'–';$('avgS').textContent=ride.s?(ride.m/ride.s*3.6).toFixed(1):'–';
+ $('maxP').textContent=ride.maxP||'–';$('maxS').textContent=ride.maxS?ride.maxS.toFixed(1):'–';$('kj').textContent=Math.round(ride.pSum/1000);
+ for(const k of['resistance','heart','kcal']){const x=val(k);if(x>0||(k==='resistance'&&x!==null))$(k).parentElement.hidden=false;$(k).textContent=x??'–'}
+ const w=stamps.filter(x=>now-x<10000);$('hz').textContent=w.length>2?((w.length-1)/(w.at(-1)-w[0])*1000).toFixed(1)+' metingen/s':'';
+ $('dist').textContent=(ride.m/1000).toFixed(2);$('time').textContent=Math.floor(ride.s/60)+':'+String(Math.floor(ride.s%60)).padStart(2,'0')}
+setInterval(tick,1000);
+tick();if(demo){$('status').textContent='Demo';setInterval(()=>take({power:148,speed:27.4,cadence:82,resistance:12,kcal:34}),500)}
+</script></html>
